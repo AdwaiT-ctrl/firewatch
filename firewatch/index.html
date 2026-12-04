@@ -1,0 +1,167 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FireWatch | Replay dashboard</title>
+<style>
+:root { color-scheme: dark; font: 16px/1.45 Arial, sans-serif; --ink:#f5f5f5; --muted:#bcbcbc; --edge:#595959; --emphasis:#fff; }
+* {box-sizing:border-box}
+body {margin:0;background:#101010;color:var(--ink)}
+main {max-width:1250px;margin:auto;padding:28px 30px}
+header {display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid var(--edge);padding-bottom:14px;margin-bottom:19px;gap:20px}
+h1,h2,p {margin:0} h1 {font-size:36px;line-height:1.1} h2 {font-size:21px;margin-bottom:8px}
+header p,small,.muted {color:var(--muted)}
+form,.controls,.metrics {display:flex;align-items:end;gap:10px;flex-wrap:wrap}
+label {display:grid;gap:3px;font-size:14px;color:var(--muted)}
+input,select,button {font:inherit;padding:8px 11px;border-radius:6px;border:1px solid var(--edge);background:#242424;color:var(--ink)}
+button {cursor:pointer} button:hover,button:focus-visible {border-color:var(--emphasis)} button.primary {background:var(--emphasis);color:#111;border-color:var(--emphasis);font-weight:700}
+#status {min-height:28px;padding-top:4px;color:var(--emphasis);font-size:14px}
+.layout {display:grid;grid-template-columns:minmax(0,1.3fr) minmax(0,1fr);gap:14px;margin-top:12px}
+.panel {background:#181818;border:1px solid var(--edge);padding:14px;border-radius:8px;min-width:0}
+.metrics {align-items:center;gap:22px;margin-top:7px;font-size:15px}.metrics strong {color:var(--emphasis)}
+table {border-collapse:collapse;width:100%;font-size:14px} th,td {text-align:left;padding:7px 5px;border-bottom:1px solid #444;overflow-wrap:anywhere} th {color:var(--muted);font-weight:400}
+.detection-list {max-height:186px;overflow:auto} .alert-list {max-height:215px;overflow:auto}
+svg {display:block;width:100%;height:245px;background:#111;border-radius:6px}
+legend {padding:0} #alerts {margin:6px 0 0;padding-left:22px}
+#alerts li {margin-bottom:7px} .callout {color:var(--emphasis)}
+@media(max-width:850px){main{padding:20px}.layout{grid-template-columns:1fr}header{align-items:start}}
+</style>
+</head>
+<body>
+<main>
+<header><div><h1>FireWatch</h1><p>Wildfire detection replay</p></div></header>
+<form id="search-form">
+  <label>Place or coordinates <input id="query" value="Boulder" required></label>
+  <label>Radius <select id="radius"><option value="5">5 km</option><option value="10" selected>10 km</option><option value="25">25 km</option></select></label>
+  <button class="primary">Search</button><button id="save" type="button">Save location</button>
+</form>
+<div id="status" role="status"></div>
+<div class="controls">
+  <button type="button" id="radius-replay">Replay radius test</button>
+  <button type="button" id="recovery">Test retry</button>
+  <button type="button" id="burst">Replay 200 events</button>
+</div>
+<div class="metrics" aria-live="off" id="metrics"></div>
+<div class="layout">
+  <section class="panel">
+    <h2 id="place">Nearby detections</h2>
+    <svg id="plot" viewBox="0 0 560 245" role="img" aria-label="Local coordinate plot of detections and search radius"></svg>
+    <small>Local coordinate plot. The ring shows the search radius. The hollow marker is the search center.</small>
+  </section>
+  <div>
+    <section class="panel">
+      <h2>Recent detections</h2>
+      <div class="detection-list"><table>
+        <thead><tr><th>Detection</th><th>Observed UTC</th><th>Distance</th><th>Weather</th></tr></thead>
+        <tbody id="detections"></tbody>
+      </table></div>
+    </section>
+    <section class="panel" style="margin-top:14px">
+      <h2>Alert inbox <span id="alert-count" class="callout"></span></h2>
+      <div class="alert-list"><ul id="alerts"></ul></div>
+    </section>
+  </div>
+</div>
+</main>
+<script>
+'use strict';
+const el = id => document.getElementById(id);
+let active = {q: 'Boulder', radius: '10'};
+let busy = false;
+async function api(path, payload) {
+  const options = payload === undefined ? {} : {
+    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)
+  };
+  const response = await fetch('/api/' + path, options);
+  const data = await response.json();
+  if (!response.ok) throw new Error(data.error);
+  return data;
+}
+function circle(x,y,r,fill,stroke) {
+  const c = document.createElementNS('http://www.w3.org/2000/svg','circle');
+  for (const [key,value] of Object.entries({cx:x,cy:y,r,fill,stroke})) c.setAttribute(key,value);
+  return c;
+}
+function renderSearch(data) {
+  el('place').textContent = data.place + ' · ' + data.radius + ' km';
+  const plot = el('plot');
+  plot.replaceChildren(circle(280,122,102,'#292929','#aaa'),circle(280,122,5,'#111','#fff'));
+  const rows = el('detections'); rows.replaceChildren();
+  for (const d of data.detections) {
+    const dy = (d.lat - data.lat) * 111.195 / data.radius * 102;
+    const deltaLon = ((d.lon - data.lon + 540) % 360) - 180;
+    const dx = deltaLon * 111.195 * Math.cos(data.lat * Math.PI / 180) / data.radius * 102;
+    plot.append(circle(280 + dx, 122 - dy, 5,'#fff','#101010'));
+    const row = rows.insertRow();
+    const weather = d.weather
+      ? d.weather.temperature_c + ' °C · ' + d.weather.humidity_pct + '% RH · ' + d.weather.wind_kmh + ' km/h · ' + d.weather.precipitation_mm + ' mm rain'
+      : 'Unavailable';
+    for (const value of [d.id + ' (' + d.confidence + ', ' + d.source + ')', d.observed_at.slice(11,19), d.km.toFixed(1)+' km',weather]) {
+      row.insertCell().textContent = value;
+    }
+  }
+  if (!data.detections.length) {
+    const empty = rows.insertRow().insertCell(); empty.colSpan = 4;
+    empty.textContent = 'No detections in this radius.';
+  }
+}
+async function refresh() {
+  const selection = active;
+  const [found, alerts, metrics] = await Promise.all([
+    api('search?' + new URLSearchParams(selection)), api('alerts'), api('metrics')
+  ]);
+  if (selection !== active) return;
+  renderSearch(found);
+  el('alert-count').textContent = alerts.length;
+  el('alerts').replaceChildren();
+  if (!alerts.length) {
+    const item = document.createElement('li');
+    item.textContent = 'No alerts yet. Save Boulder and replay the radius test.';
+    el('alerts').append(item);
+  }
+  for (const a of alerts) {
+    const item = document.createElement('li');
+    item.textContent = a.detection + ' · ' + a.km.toFixed(1) + ' km from ' + a.place + ' · ' + a.processed_at.slice(11,19) + ' UTC';
+    el('alerts').append(item);
+  }
+  el('metrics').replaceChildren();
+  for (const [label,key] of Object.entries({Pending:'pending',Processed:'processed',Duplicates:'duplicate',Rejected:'rejected',Retries:'retries'})) {
+    const item = document.createElement('span'), value=document.createElement('strong');
+    value.textContent=metrics[key]; item.append(label+' ',value); el('metrics').append(item);
+  }
+}
+async function action(fn) {
+  if (busy) return;
+  busy = true;
+  try { await fn(); await refresh(); }
+  catch (error) { el('status').textContent=error.message; }
+  finally { busy=false; }
+}
+el('search-form').addEventListener('submit', event => {
+  event.preventDefault();
+  action(async () => {
+    const next = {q: el('query').value, radius: el('radius').value};
+    renderSearch(await api('search?' + new URLSearchParams(next)));
+    active = next;
+    el('status').textContent='Search updated.';
+  });
+});
+el('save').addEventListener('click', () => action(async () => {
+  const saved=await api('subscriptions',{q:el('query').value,radius:el('radius').value});
+  el('status').textContent='Saved '+saved.place+' at '+saved.radius+' km.';
+}));
+function replay(id,scenario,count) {
+  el(id).addEventListener('click', () => action(async () => {
+    const result=await api('replay',{scenario,count});
+    el('status').textContent='Queued '+result.accepted+' synthetic event(s).';
+  }));
+}
+replay('radius-replay','radius',4);
+replay('recovery','recovery',1);
+replay('burst','burst',200);
+action(async () => {});
+setInterval(() => {if (!busy) action(async () => {});},1200);
+</script>
+</body>
+</html>

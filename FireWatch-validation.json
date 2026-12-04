@@ -1,0 +1,53 @@
+{
+  "status": "passed",
+  "host": {
+    "system": "Windows",
+    "python": "3.11.0",
+    "logical_cpus": 8,
+    "processor": "Intel64 Family 6 Model 165 Stepping 2, GenuineIntel"
+  },
+  "checks": [
+    "queued work persisted before restart",
+    "Boulder and 10/25 km search",
+    "subscription idempotency",
+    "radius match and outside event",
+    "duplicate and malformed replay",
+    "UTC order and bad coordinates",
+    "retry with missing weather",
+    "200-event burst and 50 searches"
+  ],
+  "radius": {
+    "pending": 0,
+    "processed": 2,
+    "duplicate": 1,
+    "rejected": 1,
+    "retries": 0,
+    "p50_ms": 0.0,
+    "p95_ms": 2.51
+  },
+  "recovery": {
+    "pending": 0,
+    "processed": 1,
+    "duplicate": 0,
+    "rejected": 0,
+    "retries": 1,
+    "p50_ms": 2.1,
+    "p95_ms": 2.1
+  },
+  "burst": {
+    "pending": 0,
+    "processed": 200,
+    "duplicate": 0,
+    "rejected": 0,
+    "retries": 0,
+    "p50_ms": 126.23,
+    "p95_ms": 220.05
+  },
+  "drain_seconds": 0.282,
+  "search": {
+    "requests": 50,
+    "errors": 0,
+    "p50_ms": 23.17,
+    "p95_ms": 61.57
+  }
+}
