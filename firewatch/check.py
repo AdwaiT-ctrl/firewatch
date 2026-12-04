@@ -15,7 +15,7 @@ from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 from urllib.parse import urlencode
 
-from .server import BOULDER, Service, percentile
+from .server import Service, percentile
 
 
 def run(output):
@@ -46,12 +46,28 @@ def run(output):
         query = urlencode({key: batch[key] for key in ("first", "last")})
         return poll(lambda: request("metrics?" + query), lambda result: result["pending"] == 0)
 
+    def expect_error(code, path, body):
+        try:
+            request(path, body)
+        except HTTPError as error:
+            assert error.code == code
+            if code == 429:
+                assert error.headers.get("Retry-After") == "1"
+            error.close()
+        else:
+            raise AssertionError(f"Expected HTTP {code} for {path}")
+
     with tempfile.TemporaryDirectory() as tmp:
         db = Path(tmp) / "demo.sqlite3"
         store = Service(db)
         seed = store.enqueue("baseline")
-        proc = subprocess.Popen([sys.executable, "-m", "firewatch.server", "--port", str(port),
-                                 "--db", str(db)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        def start():
+            return subprocess.Popen([sys.executable, "-m", "firewatch.server", "--port", str(port),
+                                     "--db", str(db), "--queue-limit", "512"],
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+        proc = start()
         try:
             assert wait(seed)["processed"] == 1
             query = "search?q=Boulder&radius=10"
@@ -79,6 +95,38 @@ def run(output):
             assert len(request("alerts")) == 2
             assert request(query)["detections"][1]["weather"] is None
 
+            before = request("metrics")
+            expect_error(429, "replay", {"scenario": "burst", "count": 513})
+            assert request("metrics") == before
+
+            failure = request("replay", {"scenario": "failure"})
+            failed_seq, healthy_seq = failure["first"], failure["last"]
+            failed_path = f"queue?seq={failed_seq}"
+            healthy_path = f"queue?seq={healthy_seq}"
+            poll(lambda: request(healthy_path), lambda entries: entries and entries[-1]["action"] == "processed")
+            failure_state = request(failed_path)
+            assert [entry["action"] for entry in failure_state] == ["queued", "retry scheduled"]
+            proc.terminate()
+            proc.wait(timeout=10)
+            proc = start()
+            failed_metrics = wait(failure)
+            dead_letter = request(failed_path)
+            assert failed_metrics["dead"] == 1 and failed_metrics["processed"] == 1
+            assert [entry["action"] for entry in dead_letter] == [
+                "queued", "retry scheduled", "retry scheduled", "dead"
+            ]
+            assert dead_letter[-1]["at"] > request(healthy_path)[-1]["at"]
+            assert not any(alert["detection"].startswith("failed-") for alert in request("alerts"))
+            assert request("queue")[0]["status"] == "dead"
+
+            payload = {"seq": failed_seq}
+            request("queue/redrive", payload)
+            expect_error(409, "queue/redrive", payload)
+            assert wait(failure)["processed"] == 2
+            redrive = request(failed_path)
+            assert [entry["action"] for entry in redrive[-2:]] == ["redriven", "processed"]
+            assert sum(alert["detection"].startswith("failed-") for alert in request("alerts")) == 1
+
             gate = threading.Barrier(51, timeout=15)
 
             def search():
@@ -91,10 +139,10 @@ def run(output):
                 searches = [pool.submit(search) for _ in range(50)]
                 started = time.perf_counter()
                 gate.wait()
-                burst = wait(request("replay", {"scenario": "burst", "count": 200}))
+                burst = wait(request("replay", {"scenario": "burst", "count": 500}))
                 drain = time.perf_counter() - started
                 samples = sorted(job.result() for job in searches)
-            assert burst["processed"] == 200 and burst["pending"] == 0
+            assert burst["processed"] == 500 and burst["pending"] == 0
         finally:
             proc.terminate()
             proc.wait(timeout=10)
@@ -105,8 +153,14 @@ def run(output):
         "checks": ["queued work persisted before restart", "Boulder and 10/25 km search",
                    "subscription idempotency", "radius match and outside event",
                    "duplicate and malformed replay", "UTC order and bad coordinates",
-                   "retry with missing weather", "200-event burst and 50 searches"],
+                   "retry with missing weather", "HTTP 429 for a 513-record request with cap 512",
+                   "delayed retry survives process restart", "healthy work passes a delayed record",
+                   "dead letter and redrive without duplicate alert", "500-event burst and 50 searches"],
         "radius": radius, "recovery": retry, "burst": burst, "drain_seconds": round(drain, 3),
+        "failure": {"before_redrive": [entry["action"] for entry in dead_letter],
+                    "after_redrive": [entry["action"] for entry in redrive],
+                    "healthy_finished_first": True, "alerts_after_redrive": 1},
+        "admission": {"limit": 512, "rejected_batch": 513, "http_status": 429},
         "search": {"requests": len(samples), "errors": 0, "p50_ms": percentile(samples, .5),
                    "p95_ms": percentile(samples, .95)},
     }

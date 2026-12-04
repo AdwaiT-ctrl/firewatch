@@ -25,6 +25,8 @@ table {border-collapse:collapse;width:100%;font-size:14px} th,td {text-align:lef
 svg {display:block;width:100%;height:245px;background:#111;border-radius:6px}
 legend {padding:0} #alerts {margin:6px 0 0;padding-left:22px}
 #alerts li {margin-bottom:7px} .callout {color:var(--emphasis)}
+.queue-panel {margin-top:14px} .queue-panel summary {cursor:pointer;font-weight:700}
+.queue-panel table {margin-top:10px} #history {margin-bottom:0}
 @media(max-width:850px){main{padding:20px}.layout{grid-template-columns:1fr}header{align-items:start}}
 </style>
 </head>
@@ -40,6 +42,7 @@ legend {padding:0} #alerts {margin:6px 0 0;padding-left:22px}
 <div class="controls">
   <button type="button" id="radius-replay">Replay radius test</button>
   <button type="button" id="recovery">Test retry</button>
+  <button type="button" id="failure">Test dead letter</button>
   <button type="button" id="burst">Replay 200 events</button>
 </div>
 <div class="metrics" aria-live="off" id="metrics"></div>
@@ -63,12 +66,22 @@ legend {padding:0} #alerts {margin:6px 0 0;padding-left:22px}
     </section>
   </div>
 </div>
+<details id="queue-panel" class="panel queue-panel">
+  <summary>Queue activity</summary>
+  <table>
+    <thead><tr><th>Event</th><th>Status</th><th>Retries</th><th>Action</th></tr></thead>
+    <tbody id="queue-events"></tbody>
+  </table>
+  <p id="history-label" class="muted">Select an event to see its history.</p>
+  <ol id="history"></ol>
+</details>
 </main>
 <script>
 'use strict';
 const el = id => document.getElementById(id);
 let active = {q: 'Boulder', radius: '10'};
 let busy = false;
+let selectedEvent = null;
 async function api(path, payload) {
   const options = payload === undefined ? {} : {
     method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)
@@ -126,9 +139,47 @@ async function refresh() {
     el('alerts').append(item);
   }
   el('metrics').replaceChildren();
-  for (const [label,key] of Object.entries({Pending:'pending',Processed:'processed',Duplicates:'duplicate',Rejected:'rejected',Retries:'retries'})) {
+  for (const [label,key] of Object.entries({Pending:'pending',Delayed:'delayed',Processed:'processed',Duplicates:'duplicate',Rejected:'rejected',Retries:'retries','Dead letter':'dead'})) {
     const item = document.createElement('span'), value=document.createElement('strong');
-    value.textContent=metrics[key]; item.append(label+' ',value); el('metrics').append(item);
+    value.textContent=key === 'pending' ? metrics.pending+' / '+metrics.limit : metrics[key];
+    item.append(label+' ',value); el('metrics').append(item);
+  }
+  if (el('queue-panel').open) await refreshQueue();
+}
+async function refreshQueue() {
+  const [events, history] = await Promise.all([
+    api('queue'), selectedEvent ? api('queue?seq='+selectedEvent.seq) : Promise.resolve([])
+  ]);
+  const rows = el('queue-events');
+  rows.replaceChildren();
+  for (const event of events) {
+    const row = rows.insertRow();
+    const inspect = document.createElement('button');
+    inspect.textContent = event.event_id;
+    inspect.addEventListener('click', () => action(async () => { selectedEvent = event; }));
+    row.insertCell().append(inspect);
+    row.insertCell().textContent = event.status === 'dead' ? 'Dead letter' : event.status;
+    row.insertCell().textContent = event.retries;
+    const controls = row.insertCell();
+    if (event.status === 'dead') {
+      const redrive = document.createElement('button');
+      redrive.textContent = 'Redrive';
+      redrive.addEventListener('click', () => action(async () => {
+        await api('queue/redrive', {seq:event.seq});
+        selectedEvent = event;
+        el('status').textContent = 'Requeued '+event.event_id+'.';
+      }));
+      controls.append(redrive);
+    }
+  }
+  el('history-label').textContent = selectedEvent
+    ? 'History for '+selectedEvent.event_id : 'Select an event to see its history.';
+  el('history').replaceChildren();
+  for (const change of history) {
+    const entry = document.createElement('li');
+    entry.textContent = change.time.slice(11,19)+' UTC · '+change.action+
+      (change.detail ? ' · '+change.detail : '');
+    el('history').append(entry);
   }
 }
 async function action(fn) {
@@ -159,7 +210,11 @@ function replay(id,scenario,count) {
 }
 replay('radius-replay','radius',4);
 replay('recovery','recovery',1);
+replay('failure','failure',2);
 replay('burst','burst',200);
+el('queue-panel').addEventListener('toggle', () => {
+  if (el('queue-panel').open) action(async () => {});
+});
 action(async () => {});
 setInterval(() => {if (!busy) action(async () => {});},1200);
 </script>

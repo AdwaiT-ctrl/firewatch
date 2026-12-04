@@ -14,40 +14,76 @@
     "duplicate and malformed replay",
     "UTC order and bad coordinates",
     "retry with missing weather",
-    "200-event burst and 50 searches"
+    "HTTP 429 for a 513-record request with cap 512",
+    "delayed retry survives process restart",
+    "healthy work passes a delayed record",
+    "dead letter and redrive without duplicate alert",
+    "500-event burst and 50 searches"
   ],
   "radius": {
     "pending": 0,
     "processed": 2,
     "duplicate": 1,
     "rejected": 1,
+    "dead": 0,
+    "delayed": 0,
+    "limit": 512,
     "retries": 0,
-    "p50_ms": 0.0,
-    "p95_ms": 2.51
+    "p50_ms": 4.49,
+    "p95_ms": 8.4
   },
   "recovery": {
     "pending": 0,
     "processed": 1,
     "duplicate": 0,
     "rejected": 0,
+    "dead": 0,
+    "delayed": 0,
+    "limit": 512,
     "retries": 1,
-    "p50_ms": 2.1,
-    "p95_ms": 2.1
+    "p50_ms": 1042.11,
+    "p95_ms": 1042.11
   },
   "burst": {
     "pending": 0,
-    "processed": 200,
+    "processed": 500,
     "duplicate": 0,
     "rejected": 0,
+    "dead": 0,
+    "delayed": 0,
+    "limit": 512,
     "retries": 0,
-    "p50_ms": 126.23,
-    "p95_ms": 220.05
+    "p50_ms": 374.29,
+    "p95_ms": 661.78
   },
-  "drain_seconds": 0.282,
+  "drain_seconds": 0.833,
+  "failure": {
+    "before_redrive": [
+      "queued",
+      "retry scheduled",
+      "retry scheduled",
+      "dead"
+    ],
+    "after_redrive": [
+      "queued",
+      "retry scheduled",
+      "retry scheduled",
+      "dead",
+      "redriven",
+      "processed"
+    ],
+    "healthy_finished_first": true,
+    "alerts_after_redrive": 1
+  },
+  "admission": {
+    "limit": 512,
+    "rejected_batch": 513,
+    "http_status": 429
+  },
   "search": {
     "requests": 50,
     "errors": 0,
-    "p50_ms": 23.17,
-    "p95_ms": 61.57
+    "p50_ms": 104.28,
+    "p95_ms": 136.04
   }
 }
